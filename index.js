@@ -1,148 +1,288 @@
-require('dotenv').config(); 
-const googleIt = require('google-it'); 
-
-const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js'); 
+require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
+const googleIt = require('google-it');
+const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
-const { GoogleGenerativeAI } = require("@google/generative-ai");
-const fs = require('fs'); 
+const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { getAudioUrl } = require('google-tts-api');
 
 // --- PENGATURAN API KEY GEMINI ---
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-const aiModel = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+const geminiApiKey = (process.env.GEMINI_API_KEY || '').trim();
+const geminiModelName = (process.env.GEMINI_MODEL || 'gemini-flash-latest').trim();
+let aiModel = null;
 
-// --- PENGATURAN DATABASE, SISTEM JEDA & SESI GAME ---
-const fileCatatan = './catatan.json';
-if (!fs.existsSync(fileCatatan)) {
-    fs.writeFileSync(fileCatatan, JSON.stringify({}));
+if (geminiApiKey) {
+    const genAI = new GoogleGenerativeAI(geminiApiKey);
+    aiModel = genAI.getGenerativeModel({ model: geminiModelName });
+} else {
+    console.warn('PERINGATAN: GEMINI_API_KEY belum diisi di file .env. Fitur !tanya tidak akan aktif.');
 }
-let waktuTerakhirTTS = 0; 
-let waktuTerakhirSearch = 0;
-const sesiGame = {}; 
 
-// --- DATA SOAL CAK LONTONG ---
-const cakLontong = [
-    { soal: "Makan makan apa yang mudah?", jawaban: "Tahu Easy", deskripsi: "xixixixixixixixi" },
-    { soal: "Restoran apa yang rugi?", jawaban: "Restoran Mie Ga Cuan", deskripsi: "xixixixixixixixi" },
-    { soal: "Kenapa matahari tenggelam?", jawaban: "Karena gak bisa berenang", deskripsi: "xixixixixixixixi" },
-    { soal: "Burung, burung apa yang suka nolak?", jawaban: "Burung Gak Gak", deskripsi: "xixixixixixixixi terkocok perut bapack" },
-    { soal: "Sayuran apa yang dingin?", jawaban: "Sayur Cold", deskripsi: "xixixixixixixixi" },
-    { soal: "Gula, gula apa yang bukan gula?", jawaban: "Gula Aren't", deskripsi: "xixixixixixixixi" },
-    { soal: "Nama kota apa yang banyak bapak-bapaknya?", jawaban: "Purwodaddy", deskripsi: "xixixixixixi" }
-];
-
-// --- DATA & FUNGSI TEBAK KATA (HANGMAN) ---
-const HOF_FILE = './hall_of_fame.json';
-let wordBankTebakKata = ["AMBA", "JUNAIDI", "PAIDI", "SUPADI", "UNCLESAM", "KOMPUTER", "POHON", "WASAP"];
-const MAX_WRONG = 6;
-const sesiTebakKata = {}; 
-
-let hofTebakKata = [];
-if (fs.existsSync(HOF_FILE)) {
+// --- HELPER FILE JSON ---
+function loadJsonFile(filePath, fallback) {
     try {
-        hofTebakKata = JSON.parse(fs.readFileSync(HOF_FILE, 'utf-8'));
-    } catch (e) {
-        hofTebakKata = [];
+        if (!fs.existsSync(filePath)) {
+            fs.writeFileSync(filePath, JSON.stringify(fallback, null, 2));
+            return fallback;
+        }
+        const raw = fs.readFileSync(filePath, 'utf-8').trim();
+        if (!raw) return fallback;
+        return JSON.parse(raw);
+    } catch (err) {
+        console.error(`Gagal membaca ${filePath}:`, err.message);
+        return fallback;
     }
 }
 
+function saveJsonFile(filePath, data) {
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
+}
+
+function getFilteredFiles(dirPath, allowedExts) {
+    if (!fs.existsSync(dirPath)) return null;
+    return fs.readdirSync(dirPath).filter((file) => {
+        if (file.startsWith('.')) return false;
+        const fullPath = path.join(dirPath, file);
+        if (!fs.statSync(fullPath).isFile()) return false;
+        const ext = path.extname(file).toLowerCase();
+        return allowedExts.includes(ext);
+    });
+}
+
+function stripHtml(html) {
+    return html
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&nbsp;/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+async function searchWeb(query) {
+    // 1. Coba Bing Search HTML
+    try {
+        const res = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(query)}`, {
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7'
+            }
+        });
+        if (res.ok) {
+            const html = await res.text();
+            const blocks = html.split('<li class="b_algo"').slice(1);
+            const results = [];
+            for (const block of blocks) {
+                const linkMatch = block.match(/<h2><a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a><\/h2>/);
+                if (!linkMatch) continue;
+                const snippetMatch = block.match(/<p[^>]*>([\s\S]*?)<\/p>/);
+                results.push({
+                    title: stripHtml(linkMatch[2]),
+                    link: linkMatch[1],
+                    snippet: snippetMatch ? stripHtml(snippetMatch[1]) : 'Tidak ada ringkasan.'
+                });
+                if (results.length >= 3) break;
+            }
+            if (results.length > 0) return results;
+        }
+    } catch (err) {
+        console.error('Bing search gagal:', err.message);
+    }
+
+    // 2. Fallback ke Wikipedia Bahasa Indonesia
+    try {
+        const wikiRes = await fetch(
+            `https://id.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=3`
+        );
+        if (wikiRes.ok) {
+            const data = await wikiRes.json();
+            const items = (data.query && data.query.search) || [];
+            if (items.length > 0) {
+                return items.map((item) => ({
+                    title: item.title,
+                    link: `https://id.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/ /g, '_'))}`,
+                    snippet: stripHtml(item.snippet)
+                }));
+            }
+        }
+    } catch (err) {
+        console.error('Wikipedia search gagal:', err.message);
+    }
+
+    // 3. Fallback terakhir ke google-it
+    try {
+        const results = await googleIt({ query, disableConsole: true });
+        if (results && results.length > 0) return results.slice(0, 3);
+    } catch (err) {
+        console.error('google-it gagal:', err.message);
+    }
+
+    return [];
+}
+
+// --- PENGATURAN DATABASE, SISTEM JEDA & SESI GAME ---
+const fileCatatan = './catatan.json';
+loadJsonFile(fileCatatan, {});
+
+const HOF_FILE = './hall_of_fame.json';
+let hofTebakKata = loadJsonFile(HOF_FILE, []);
+
+let waktuTerakhirTTS = 0;
+let waktuTerakhirSearch = 0;
+const sesiGame = {};
+
+// --- DATA SOAL CAK LONTONG ---
+const cakLontong = [
+    { soal: 'Makan makan apa yang mudah?', jawaban: 'Tahu Easy', deskripsi: 'xixixixixixixixi' },
+    { soal: 'Restoran apa yang rugi?', jawaban: 'Restoran Mie Ga Cuan', deskripsi: 'xixixixixixixixi' },
+    { soal: 'Kenapa matahari tenggelam?', jawaban: 'Karena gak bisa berenang', deskripsi: 'xixixixixixixixi' },
+    { soal: 'Burung, burung apa yang suka nolak?', jawaban: 'Burung Gak Gak', deskripsi: 'xixixixixixixixi terkocok perut bapack' },
+    { soal: 'Sayuran apa yang dingin?', jawaban: 'Sayur Cold', deskripsi: 'xixixixixixixixi' },
+    { soal: 'Gula, gula apa yang bukan gula?', jawaban: "Gula Aren't", deskripsi: 'xixixixixixixixi' },
+    { soal: 'Nama kota apa yang banyak bapak-bapaknya?', jawaban: 'Purwodaddy', deskripsi: 'xixixixixixi' }
+];
+
+// --- DATA & FUNGSI TEBAK KATA (HANGMAN) ---
+const wordBankTebakKata = ['AMBA', 'JUNAIDI', 'PAIDI', 'SUPADI', 'UNCLESAM', 'KOMPUTER', 'POHON', 'WASAP'];
+const MAX_WRONG = 6;
+const sesiTebakKata = {};
+
 function getHangmanArt(wrong) {
-    let art = "```\n +---+\n |   |\n";
-    if (wrong >= 1) art += " O   |\n"; else art += "     |\n";
-    if (wrong === 2) art += " |   |\n"; 
-    else if (wrong === 3) art += "/|   |\n"; 
-    else if (wrong >= 4) art += "/|\\  |\n"; 
-    else art += "     |\n";
-    if (wrong === 5) art += "/    |\n"; 
-    else if (wrong >= 6) art += "/ \\  |\n"; 
-    else art += "     |\n";
-    art += "     |\n=========```";
+    let art = '```\n +---+\n |   |\n';
+    art += wrong >= 1 ? ' O   |\n' : '     |\n';
+    if (wrong === 2) art += ' |   |\n';
+    else if (wrong === 3) art += '/|   |\n';
+    else if (wrong >= 4) art += '/|\\  |\n';
+    else art += '     |\n';
+    if (wrong === 5) art += '/    |\n';
+    else if (wrong >= 6) art += '/ \\  |\n';
+    else art += '     |\n';
+    art += '     |\n=========```';
     return art;
 }
 
 const client = new Client({
-    authStrategy: new LocalAuth()
+    authStrategy: new LocalAuth(),
+    webVersionCache: {
+        type: 'none'
+    },
+    puppeteer: {
+        args: ['--no-sandbox', '--disable-setuid-sandbox']
+    }
 });
 
 client.on('qr', (qr) => {
+    console.log('Scan QR code di bawah ini menggunakan WhatsApp di HP kamu:');
     qrcode.generate(qr, { small: true });
 });
 
 client.on('ready', () => {
-    console.log('🎉 Mantap! Bot WhatsApp online, semua fitur aktif dan API Key aman!');
+    console.log('Bot WhatsApp online dan siap digunakan.');
+});
+
+client.on('auth_failure', (msg) => {
+    console.error('Autentikasi WhatsApp gagal:', msg);
+});
+
+client.on('disconnected', (reason) => {
+    console.warn('Bot terputus dari WhatsApp:', reason);
 });
 
 // --- MESIN PENGOLAH PESAN ---
-client.on('message_create', async message => {
+client.on('message_create', async (message) => {
     const teks = message.body;
-    const chatId = message.fromMe ? message.to : message.from; 
+    if (!teks) return;
 
-    if (!teks) return; 
+    const chatId = message.fromMe ? message.to : message.from;
+    const trimmed = teks.trim();
+    if (!trimmed.startsWith('!')) return;
+
+    const spaceIdx = trimmed.indexOf(' ');
+    const command = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase();
+    const arg = spaceIdx === -1 ? '' : trimmed.slice(spaceIdx + 1).trim();
 
     // --- CEK JAWABAN GAME CAK LONTONG ---
-    if (sesiGame[chatId] && teks.startsWith('!jawab ')) {
-        const jawabanUser = teks.replace('!jawab ', '').trim().toLowerCase(); 
+    if (command === '!jawab' && sesiGame[chatId]) {
+        if (!arg) {
+            await message.reply('Tulis jawabanmu! Contoh: *!jawab Tahu Easy*');
+            return;
+        }
+        const jawabanUser = arg.toLowerCase();
         const jawabanBenar = sesiGame[chatId].jawaban.toLowerCase();
 
         if (jawabanUser === jawabanBenar) {
-            await message.reply(`🎉 BENAR!\n\nJawaban: *${sesiGame[chatId].jawaban.toUpperCase()}*\nAlasan: ${sesiGame[chatId].deskripsi}`);
-            delete sesiGame[chatId]; 
-            return;
-        } 
+            await message.reply(
+                `BENAR!\n\nJawaban: *${sesiGame[chatId].jawaban.toUpperCase()}*\nAlasan: ${sesiGame[chatId].deskripsi}`
+            );
+            delete sesiGame[chatId];
+        } else {
+            await message.reply('Salah! Coba lagi atau ketik *!nyerah*.');
+        }
+        return;
     }
 
-    if (teks === '!nyerah' && sesiGame[chatId]) {
-        await message.reply(`Wooo nyerah!\n\nJawaban: *${sesiGame[chatId].jawaban.toUpperCase()}*\nAlasan: ${sesiGame[chatId].deskripsi}`);
+    if (command === '!nyerah' && sesiGame[chatId]) {
+        await message.reply(
+            `Wooo nyerah!\n\nJawaban: *${sesiGame[chatId].jawaban.toUpperCase()}*\nAlasan: ${sesiGame[chatId].deskripsi}`
+        );
         delete sesiGame[chatId];
         return;
     }
 
     // --- 0. FITUR GAME CAK LONTONG ---
-    if (teks === '!game') {
+    if (command === '!game') {
         if (sesiGame[chatId]) {
             await message.reply('Selesaikan dulu game yang lagi jalan, atau ketik *!nyerah*.');
             return;
         }
 
         const soalAcak = cakLontong[Math.floor(Math.random() * cakLontong.length)];
-
         sesiGame[chatId] = {
             jawaban: soalAcak.jawaban,
             deskripsi: soalAcak.deskripsi
         };
 
-        await message.reply(`🎮 *TEBAK-TEBAKAN CAK LONTONG* 🎮\n\n📝 Soal: *${soalAcak.soal}*\n\n_Balas dengan *!jawab <jawabanmu>*. Ketik *!nyerah* kalau pusing mikirnya._`);
+        await message.reply(
+            `*TEBAK-TEBAKAN CAK LONTONG*\n\nSoal: *${soalAcak.soal}*\n\n_Balas dengan *!jawab <jawabanmu>*. Ketik *!nyerah* kalau pusing mikirnya._`
+        );
         return;
     }
 
     // --- 1. FITUR PESAN SUARA (TTS) ---
-    if (teks.startsWith('!suara ')) {
-        const sekarang = Date.now(); 
-        const jeda = 10000; 
+    if (command === '!suara') {
+        const sekarang = Date.now();
+        const jeda = 10000;
 
         if (sekarang - waktuTerakhirTTS < jeda) {
             const sisaWaktu = Math.ceil((jeda - (sekarang - waktuTerakhirTTS)) / 1000);
-            await message.reply(`Sabar! Mesin suaranya lagi pendinginan biar nggak panas. Tunggu *${sisaWaktu} detik* lagi ya.`);
+            await message.reply(`Sabar! Mesin suaranya lagi pendinginan. Tunggu *${sisaWaktu} detik* lagi ya.`);
             return;
         }
 
-        const teksSuara = teks.replace('!suara ', '').trim();
-        if (!teksSuara) {
-            await message.reply('Teksnya mana? Contoh ketik: *!suara Halo kawan-kawan*');
+        if (!arg) {
+            await message.reply('Teksnya mana? Contoh: *!suara Halo kawan-kawan*');
+            return;
+        }
+
+        if (arg.length > 200) {
+            await message.reply('Teks terlalu panjang! Maksimal 200 karakter untuk fitur suara.');
             return;
         }
 
         try {
-            waktuTerakhirTTS = sekarang; 
-            const urlAudio = getAudioUrl(teksSuara, {
+            const urlAudio = getAudioUrl(arg, {
                 lang: 'id',
                 slow: false,
-                host: 'https://translate.google.com',
+                host: 'https://translate.google.com'
             });
 
             const media = await MessageMedia.fromUrl(urlAudio, { unsafeMime: true });
-            await client.sendMessage(message.from, media, { sendAudioAsVoice: true });
-            
+            await client.sendMessage(chatId, media, { sendAudioAsVoice: true });
+            waktuTerakhirTTS = sekarang;
         } catch (error) {
             console.error('Mesin suara ngadat:', error);
             await message.reply('Waduh, pita suara bot lagi serak. Gagal bikin pesan suara.');
@@ -151,259 +291,271 @@ client.on('message_create', async message => {
     }
 
     // --- 2. FITUR GUDANG CATATAN ---
-    if (teks.startsWith('!simpan ')) {
-        const isiPesan = teks.replace('!simpan ', '').trim();
-        const spasiPertama = isiPesan.indexOf(' ');
-        
-        if (spasiPertama === -1) {
+    if (command === '!simpan') {
+        const spasiPertama = arg.indexOf(' ');
+        if (!arg || spasiPertama === -1) {
             await message.reply('Format salah! Ketik: *!simpan <judul> <isi catatannya>*');
             return;
         }
 
-        const judul = isiPesan.substring(0, spasiPertama).toLowerCase();
-        const isi = isiPesan.substring(spasiPertama + 1);
+        const judul = arg.substring(0, spasiPertama).toLowerCase();
+        const isi = arg.substring(spasiPertama + 1).trim();
+        if (!isi) {
+            await message.reply('Isi catatannya kosong! Ketik: *!simpan <judul> <isi catatannya>*');
+            return;
+        }
 
-        const dataCatatan = JSON.parse(fs.readFileSync(fileCatatan));
+        const dataCatatan = loadJsonFile(fileCatatan, {});
         dataCatatan[judul] = isi;
-        fs.writeFileSync(fileCatatan, JSON.stringify(dataCatatan, null, 2));
+        saveJsonFile(fileCatatan, dataCatatan);
 
-        await message.reply(`✅ Siap! Catatan *${judul}* sudah aman tersimpan di gudang.`);
+        await message.reply(`Siap! Catatan *${judul}* sudah tersimpan.`);
         return;
     }
 
-    if (teks.startsWith('!catatan ')) {
-        const judul = teks.replace('!catatan ', '').trim().toLowerCase();
-        const dataCatatan = JSON.parse(fs.readFileSync(fileCatatan));
+    if (command === '!catatan') {
+        if (!arg) {
+            await message.reply('Judulnya mana? Contoh: *!catatan belanja*');
+            return;
+        }
+
+        const judul = arg.toLowerCase();
+        const dataCatatan = loadJsonFile(fileCatatan, {});
 
         if (dataCatatan[judul]) {
-            await message.reply(`📝 *Catatan: ${judul}*\n\n${dataCatatan[judul]}`);
+            await message.reply(`*Catatan: ${judul}*\n\n${dataCatatan[judul]}`);
         } else {
-            await message.reply(`Waduh, catatan *${judul}* nggak ketemu di gudang nih.`);
+            await message.reply(`Catatan *${judul}* tidak ditemukan.`);
         }
         return;
     }
 
-    if (teks === '!listcatatan') {
-        const dataCatatan = JSON.parse(fs.readFileSync(fileCatatan));
-        const daftarJudul = Object.keys(dataCatatan); 
+    if (command === '!hapuscatatan') {
+        if (!arg) {
+            await message.reply('Judulnya mana? Contoh: *!hapuscatatan belanja*');
+            return;
+        }
+
+        const judul = arg.toLowerCase();
+        const dataCatatan = loadJsonFile(fileCatatan, {});
+
+        if (dataCatatan[judul]) {
+            delete dataCatatan[judul];
+            saveJsonFile(fileCatatan, dataCatatan);
+            await message.reply(`Catatan *${judul}* berhasil dihapus.`);
+        } else {
+            await message.reply(`Catatan *${judul}* tidak ditemukan.`);
+        }
+        return;
+    }
+
+    if (command === '!listcatatan') {
+        const dataCatatan = loadJsonFile(fileCatatan, {});
+        const daftarJudul = Object.keys(dataCatatan);
 
         if (daftarJudul.length === 0) {
-            await message.reply('Gudang catatan masih kosong');
+            await message.reply('Gudang catatan masih kosong.');
         } else {
-            let pesanBalasan = '📚 *DAFTAR CATATAN TERSIMPAN* 📚\n\n';
+            let pesanBalasan = '*DAFTAR CATATAN TERSIMPAN*\n\n';
             daftarJudul.forEach((j, index) => {
                 pesanBalasan += `${index + 1}. ${j}\n`;
             });
-            pesanBalasan += `\n_Ketik *!catatan <judul>* untuk membukanya._`;
+            pesanBalasan += '\n_Ketik *!catatan <judul>* untuk membukanya._';
             await message.reply(pesanBalasan);
         }
         return;
     }
 
     // --- 3. FITUR STIKER TEKS ---
-    if (teks.startsWith('!stiker')) {
-        let teksStiker = teks.replace('!stiker', '').trim();
-        teksStiker = teksStiker.replace(/^["']|["']$/g, ''); 
-
+    if (command === '!stiker') {
+        const teksStiker = arg.replace(/^["']|["']$/g, '').trim();
         if (!teksStiker) {
-            await message.reply('Mana text nya?');
+            await message.reply('Teksnya mana? Contoh: *!stiker Halo dunia*');
             return;
         }
 
         try {
             const urlGambar = `https://placehold.co/512x512/128C7E/FFFFFF.png?text=${encodeURIComponent(teksStiker)}`;
             const media = await MessageMedia.fromUrl(urlGambar, { unsafeMime: true });
-            
-            await client.sendMessage(message.from, media, { 
-                sendMediaAsSticker: true, 
-                stickerName: 'Stiker Teks', 
-                stickerAuthor: 'Bot Wasap' 
+
+            await client.sendMessage(chatId, media, {
+                sendMediaAsSticker: true,
+                stickerName: 'Stiker Teks',
+                stickerAuthor: 'Bot Wasap'
             });
         } catch (error) {
-            console.error('Waduh, gagal bikin stiker teks:', error);
-            await message.reply('Waduh, gagal bikin sticker.');
+            console.error('Gagal bikin stiker teks:', error);
+            await message.reply('Waduh, gagal bikin stiker.');
         }
         return;
     }
 
     // --- 4. FITUR PEMANDANGAN ALAM ---
-    if (teks === '!pemandangan' || teks === '!healing') {
+    if (command === '!pemandangan' || command === '!healing') {
         try {
-            await message.reply('Sedang mencari spot pemandangan alam terbaik buat kamu... 🏞️');
-            
-            const angkaAcak = Math.floor(Math.random() * 1000);
-            const urlGambar = `https://loremflickr.com/800/600/nature,landscape?lock=${angkaAcak}`;
-            
+            await message.reply('Sedang mencari foto acak buat kamu...');
+            const angkaAcak = Math.floor(Math.random() * 10000);
+            const urlGambar = `https://picsum.photos/800/600?random=${angkaAcak}`;
+
             const media = await MessageMedia.fromUrl(urlGambar, { unsafeMime: true });
-            await client.sendMessage(message.from, media, { caption: 'nih' });
+            await client.sendMessage(chatId, media, { caption: 'Nih foto buat healing.' });
         } catch (error) {
-            console.error('Kamera gagal menjepret:', error);
-            await message.reply('Waduh, error bang');
+            console.error('Gagal mengambil gambar:', error);
+            await message.reply('Waduh, gagal mengambil gambar.');
         }
         return;
     }
 
-    // --- 5A. FITUR SOUND MEME (TANPA RENAME NAMA FILE) ---
-    if (teks === '!soundmeme') {
+    // --- 5A. FITUR SOUND MEME ---
+    if (command === '!soundmeme') {
         const folderSomem = './somem';
-        
-        if (!fs.existsSync(folderSomem)) {
-            await message.reply('Folder "somem" belum dibikin nih.');
+        const audioExts = ['.mp3', '.ogg', '.wav', '.m4a', '.opus', '.aac'];
+        const files = getFilteredFiles(folderSomem, audioExts);
+
+        if (files === null) {
+            await message.reply('Folder "somem" belum dibuat.');
+            return;
+        }
+        if (files.length === 0) {
+            await message.reply('Folder "somem" masih kosong (isi dengan file audio .mp3/.ogg/.wav).');
             return;
         }
 
         try {
-            const files = fs.readdirSync(folderSomem);
-            
-            if (files.length === 0) {
-                await message.reply('Folder "somem" masih kosong.');
-                return;
-            }
-
-            // Otomatis memilih file apapun yang ada di folder
             const fileAcak = files[Math.floor(Math.random() * files.length)];
-            const pathSuara = `${folderSomem}/${fileAcak}`;
-
-            const media = MessageMedia.fromFilePath(pathSuara);
-            await client.sendMessage(message.from, media);
+            const media = MessageMedia.fromFilePath(path.join(folderSomem, fileAcak));
+            await client.sendMessage(chatId, media);
         } catch (error) {
-            console.error('Gagal ngirim sound meme:', error);
-            await message.reply('Waduh, gagal ngirim suaranya.');
+            console.error('Gagal mengirim sound meme:', error);
+            await message.reply('Waduh, gagal mengirim suaranya.');
         }
         return;
     }
 
-    // --- 5B. FITUR GAMBAR RANDOM (TANPA RENAME NAMA FILE) ---
-    if (teks === '!gambarrandom') {
+    // --- 5B. FITUR GAMBAR RANDOM ---
+    if (command === '!gambarrandom') {
         const folderGambar = './gambar';
-        
-        if (!fs.existsSync(folderGambar)) {
-            await message.reply('Folder "gambar" belum dibikin nih. Bikin dulu foldernya ya bos!');
+        const imageExts = ['.jpg', '.jpeg', '.png', '.gif', '.webp'];
+        const files = getFilteredFiles(folderGambar, imageExts);
+
+        if (files === null) {
+            await message.reply('Folder "gambar" belum dibuat.');
+            return;
+        }
+        if (files.length === 0) {
+            await message.reply('Folder "gambar" masih kosong (isi dengan file .jpg/.png/.webp).');
             return;
         }
 
         try {
-            const files = fs.readdirSync(folderGambar);
-            
-            if (files.length === 0) {
-                await message.reply('Folder "gambar" masih kosong melompong.');
-                return;
-            }
-
-            // Otomatis memilih gambar apapun yang ada di folder
             const fileAcak = files[Math.floor(Math.random() * files.length)];
-            const pathGambar = `${folderGambar}/${fileAcak}`;
-
-            const media = MessageMedia.fromFilePath(pathGambar);
-            await client.sendMessage(message.from, media, { caption: 'Ini gambar random buat kamu!' });
+            const media = MessageMedia.fromFilePath(path.join(folderGambar, fileAcak));
+            await client.sendMessage(chatId, media, { caption: 'Ini gambar random buat kamu!' });
         } catch (error) {
-            console.error('Gagal ngirim gambar random:', error);
-            await message.reply('Waduh, gagal ngirim gambarnya nih. Pastikan format filenya didukung ya.');
+            console.error('Gagal mengirim gambar random:', error);
+            await message.reply('Waduh, gagal mengirim gambar. Pastikan format filenya didukung.');
         }
         return;
     }
 
-    // --- 6. SEARCH INTERNET (GOOGLE-IT) DENGAN JEDA ---
-    if (teks.startsWith('!search ')) {
-        const sekarang = Date.now(); 
-        const jeda = 15000; // Jeda 15 detik 
+    // --- 6. SEARCH INTERNET DENGAN JEDA ---
+    if (command === '!search') {
+        const sekarang = Date.now();
+        const jeda = 15000;
 
         if (sekarang - waktuTerakhirSearch < jeda) {
             const sisaWaktu = Math.ceil((jeda - (sekarang - waktuTerakhirSearch)) / 1000);
-            await message.reply(`Sabar! Mesin pencarinya lagi ambil napas biar nggak diblokir. Tunggu *${sisaWaktu} detik* lagi ya.`);
+            await message.reply(`Sabar! Mesin pencarinya lagi ambil napas. Tunggu *${sisaWaktu} detik* lagi ya.`);
             return;
         }
 
-        const query = teks.replace('!search ', '').trim();
-        
-        if (!query) {
+        if (!arg) {
             await message.reply('Mau cari apa? Contoh: *!search jadwal sholat hari ini*');
             return;
         }
 
         try {
-            waktuTerakhirSearch = sekarang; 
-            await message.reply(`🔍 Sedang meluncur ke Google untuk mencari: *${query}*...`);
-            
-            const results = await googleIt({ 'query': query, 'disableConsole': true });
-            
+            waktuTerakhirSearch = sekarang;
+            await message.reply(`Sedang mencari: *${arg}*...`);
+
+            const results = await searchWeb(arg);
             if (!results || results.length === 0) {
-                await message.reply('Waduh, Google nggak nemu hasil apa-apa nih.');
+                await message.reply('Hasil pencarian tidak ditemukan.');
                 return;
             }
 
-            let pesanBalasan = `🌐 *HASIL PENCARIAN GOOGLE: ${query}*\n\n`;
-            const batas = Math.min(3, results.length); // Ambil 3 teratas
-            
-            for (let i = 0; i < batas; i++) {
-                const res = results[i];
+            let pesanBalasan = `*HASIL PENCARIAN: ${arg}*\n\n`;
+            results.forEach((res, i) => {
                 pesanBalasan += `*${i + 1}. ${res.title}*\n`;
-                pesanBalasan += `📝 _${res.snippet}_\n`;
-                pesanBalasan += `🔗 ${res.link}\n\n`;
-            }
+                pesanBalasan += `_${res.snippet}_\n`;
+                pesanBalasan += `${res.link}\n\n`;
+            });
 
-            await message.reply(pesanBalasan);
+            await message.reply(pesanBalasan.trim());
         } catch (error) {
             console.error('Error saat Search:', error);
-            await message.reply('Gagal mencari di internet. Mesin pencarinya lagi ditahan sama satpam Google.');
+            await message.reply('Gagal mencari di internet. Coba lagi beberapa saat.');
         }
         return;
     }
 
-    // --- 7. MENU JADUL LAINNYA ---
-    if (teks === '!ping') {
-        await message.reply('Jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa jawa');
-        return; 
+    // --- 7. MENU & PING ---
+    if (command === '!ping') {
+        await message.reply('Pong! Bot aktif dan berjalan normal.');
+        return;
     }
 
-    if (teks === '!menu') {
-        const teksMenu = `🤖 *MENU BOT WASAP* 🤖\n\n` +
-                         `1. *!ping* - Cek status mesin bot\n` +
-                         `2. *!tanya <pertanyaan>* - Ngobrol pintar dengan AI\n` +
-                         `3. *!search <kata kunci>* - Cari info di internet\n` +
-                         `4. *!stiker <teks>* - Sulap teks menjadi stiker\n` +
-                         `5. *!simpan <judul> <isi>* - Simpan catatan penting\n` +
-                         `6. *!catatan <judul>* - Buka catatan tersimpan\n` +
-                         `7. *!listcatatan* - Lihat semua isi gudang\n` +
-                         `8. *!pemandangan* - Cuci mata lihat foto alam\n` +
-                         `9. *!suara <teks>* - Ubah teks jadi Voice Note (Jeda 10 dtk)\n` +
-                         `10. *!game* - Main tebak-tebakan Cak Lontong\n` +
-                         `11. *!soundmeme* - Kirim random sound meme\n` +
-                         `12. *!gambarrandom* - Kirim random gambar dari folder\n` +
-                         `13. *!tebakkata <nama>* - Memulai game Hangman\n` +
-                         `14. *!tebak <huruf>* - Menebak huruf Hangman\n` +
-                         `15. *!lihatskor* - Cek papan peringkat Hangman\n\n` +
-                         `_Ketik perintah di atas untuk menggunakan fitur bot._`;
+    if (command === '!menu') {
+        const teksMenu =
+            `*MENU BOT WHATSAPP*\n\n` +
+            `1. *!ping* - Cek status bot\n` +
+            `2. *!tanya <pertanyaan>* - Tanya jawab dengan Gemini AI\n` +
+            `3. *!search <kata kunci>* - Cari info di internet\n` +
+            `4. *!stiker <teks>* - Ubah teks menjadi stiker\n` +
+            `5. *!suara <teks>* - Ubah teks jadi voice note (maks 200 karakter, jeda 10 dtk)\n` +
+            `6. *!simpan <judul> <isi>* - Simpan catatan\n` +
+            `7. *!catatan <judul>* - Buka catatan tersimpan\n` +
+            `8. *!hapuscatatan <judul>* - Hapus catatan tersimpan\n` +
+            `9. *!listcatatan* - Lihat daftar semua catatan\n` +
+            `10. *!pemandangan* / *!healing* - Kirim foto acak\n` +
+            `11. *!soundmeme* - Kirim audio acak dari folder somem\n` +
+            `12. *!gambarrandom* - Kirim gambar acak dari folder gambar\n` +
+            `13. *!game* - Mulai tebak-tebakan Cak Lontong\n` +
+            `14. *!jawab <jawaban>* / *!nyerah* - Jawab atau menyerah di game Cak Lontong\n` +
+            `15. *!tebakkata <nama>* - Mulai game Hangman\n` +
+            `16. *!tebak <huruf>* / *!nyerahtebak* - Tebak huruf atau menyerah di Hangman\n` +
+            `17. *!lihatskor* - Cek papan peringkat Hangman\n\n` +
+            `_Ketik perintah di atas untuk menggunakan fitur bot._`;
         await message.reply(teksMenu);
         return;
     }
 
     // --- 8. FITUR AI (GEMINI VIA !tanya) ---
-    if (teks.startsWith('!tanya')) {
-        const pertanyaan = teks.replace('!tanya', '').trim();
-
-        if (!pertanyaan) {
-            await message.reply('Kamu nanya?');
+    if (command === '!tanya') {
+        if (!aiModel) {
+            await message.reply('Fitur AI belum aktif karena GEMINI_API_KEY belum diatur di file .env.');
+            return;
+        }
+        if (!arg) {
+            await message.reply('Mau tanya apa? Contoh: *!tanya Jelaskan apa itu Node.js*');
             return;
         }
 
         try {
-            const result = await aiModel.generateContent(pertanyaan);
+            const result = await aiModel.generateContent(arg);
             const balasanAI = result.response.text();
             await message.reply(balasanAI);
         } catch (error) {
-            console.error("Error AI:", error);
-            await message.reply("API lagi sibuk, ntar ae");
+            console.error('Error AI:', error.message || error);
+            await message.reply('Maaf, Gemini AI sedang bermasalah atau API key tidak valid.');
         }
-        return; 
+        return;
     }
 
     // --- 9. FITUR GAME: TEBAK KATA (HANGMAN) ---
-    if (teks.startsWith('!tebakkata ')) {
-        const namaPemain = teks.replace('!tebakkata ', '').trim();
-
-        if (!namaPemain) {
-            await message.reply('Tulis namamu dong! Contoh: *!tebakkata Budi*');
+    if (command === '!tebakkata') {
+        if (!arg) {
+            await message.reply('Tulis namamu dulu! Contoh: *!tebakkata Budi*');
             return;
         }
 
@@ -413,43 +565,42 @@ client.on('message_create', async message => {
         }
 
         const secretWord = wordBankTebakKata[Math.floor(Math.random() * wordBankTebakKata.length)];
-        
         sesiTebakKata[chatId] = {
-            nama: namaPemain,
-            waktuMulai: Date.now(), // Pencatat waktu mulai
+            nama: arg,
+            waktuMulai: Date.now(),
             secret: secretWord,
             display: Array(secretWord.length).fill('_'),
             guessed: [],
             wrong: 0
         };
 
-        let pesan = `🎮 *GAME TEBAK KATA* 🎮\n\n`;
-        pesan += `Pemain: *${namaPemain}*\n`;
+        let pesan = `*GAME TEBAK KATA*\n\n`;
+        pesan += `Pemain: *${arg}*\n`;
         pesan += `Kata ini punya *${secretWord.length} huruf*.\n\n`;
         pesan += `Kata: ${sesiTebakKata[chatId].display.join(' ')}\n\n`;
         pesan += `Balas dengan *!tebak <huruf>* (contoh: !tebak A).`;
-        
+
         await message.reply(pesan);
         return;
     }
 
-    if (teks === '!nyerahtebak' && sesiTebakKata[chatId]) {
-        await message.reply(`Yah, menyerah! Kepalamu digantung.\nKata rahasianya adalah: *${sesiTebakKata[chatId].secret}*`);
+    if (command === '!nyerahtebak' && sesiTebakKata[chatId]) {
+        await message.reply(`Yah, menyerah! Kata rahasianya adalah: *${sesiTebakKata[chatId].secret}*`);
         delete sesiTebakKata[chatId];
         return;
     }
 
-    if (teks.startsWith('!tebak ') && sesiTebakKata[chatId]) {
-        const huruf = teks.replace('!tebak ', '').trim().toUpperCase()[0]; 
+    if (command === '!tebak' && sesiTebakKata[chatId]) {
+        const huruf = arg.toUpperCase();
         const game = sesiTebakKata[chatId];
 
-        if (!huruf || !/[A-Z]/.test(huruf)) {
-            await message.reply('Masukkan satu huruf aja! (contoh: *!tebak A*)');
+        if (huruf.length !== 1 || !/^[A-Z]$/.test(huruf)) {
+            await message.reply('Masukkan tepat satu huruf A-Z! (contoh: *!tebak A*)');
             return;
         }
 
         if (game.guessed.includes(huruf)) {
-            await message.reply(`Huruf *${huruf}* udah pernah ditebak! Coba yang lain.`);
+            await message.reply(`Huruf *${huruf}* sudah pernah ditebak! Coba yang lain.`);
             return;
         }
 
@@ -470,29 +621,27 @@ client.on('message_create', async message => {
         const isMenang = !game.display.includes('_');
         const isKalah = game.wrong >= MAX_WRONG;
 
-        let statusPesan = benar ? `✅ Benar! Huruf *${huruf}* ada.` : `❌ Salah! Huruf *${huruf}* nggak ada.`;
-        let gambarHangman = getHangmanArt(game.wrong);
-        let tampilanKata = game.display.join(' ');
-        let hurufDitebak = game.guessed.join(', ');
+        const statusPesan = benar ? `Benar! Huruf *${huruf}* ada.` : `Salah! Huruf *${huruf}* tidak ada.`;
+        const gambarHangman = getHangmanArt(game.wrong);
+        const tampilanKata = game.display.join(' ');
+        const hurufDitebak = game.guessed.join(', ');
 
         let balasan = `${statusPesan}\n${gambarHangman}\n\nKata: *${tampilanKata}*\nNyawa tersisa: ${MAX_WRONG - game.wrong}\nSudah ditebak: ${hurufDitebak}`;
 
         if (isMenang) {
-            const durasi = Math.floor((Date.now() - game.waktuMulai) / 1000); 
-            
+            const durasi = Math.floor((Date.now() - game.waktuMulai) / 1000);
             hofTebakKata.push({
                 nama: game.nama,
                 kata: game.secret,
-                durasi: durasi,
+                durasi,
                 tanggal: new Date().toLocaleDateString('id-ID')
             });
+            saveJsonFile(HOF_FILE, hofTebakKata);
 
-            fs.writeFileSync(HOF_FILE, JSON.stringify(hofTebakKata, null, 2));
-
-            balasan += `\n\n🎉 *SELAMAT ${game.nama}!* Kamu menebak kata *${game.secret}* dalam waktu *${durasi} detik*! 🏆\nNamamu sudah aman tercatat di Hall of Fame.`;
+            balasan += `\n\n*SELAMAT ${game.nama}!* Kamu menebak kata *${game.secret}* dalam waktu *${durasi} detik*!\nNamamu sudah tercatat di Hall of Fame.`;
             delete sesiTebakKata[chatId];
         } else if (isKalah) {
-            balasan += `\n\n💀 *GAME OVER ${game.nama}!* Kamu digantung.\nKata rahasianya adalah: *${game.secret}*`;
+            balasan += `\n\n*GAME OVER ${game.nama}!* Nyawa habis.\nKata rahasianya adalah: *${game.secret}*`;
             delete sesiTebakKata[chatId];
         }
 
@@ -501,28 +650,78 @@ client.on('message_create', async message => {
     }
 
     // --- 10. FITUR LIHAT HALL OF FAME ---
-    if (teks === '!lihatskor') {
+    if (command === '!lihatskor') {
         if (hofTebakKata.length === 0) {
-            await message.reply('Belum ada pahlawan di Hall of Fame nih. Yuk main dan cetak rekor!');
+            await message.reply('Belum ada pemain di Hall of Fame. Yuk main dan cetak rekor!');
             return;
         }
 
-        let skorDiurutkan = [...hofTebakKata].sort((a, b) => a.durasi - b.durasi);
-        
-        let pesanBalasan = `🏆 *HALL OF FAME (TEBAK KATA)* 🏆\n_Diurutkan dari pemain tercepat_\n\n`;
-        
+        const skorDiurutkan = [...hofTebakKata].sort((a, b) => a.durasi - b.durasi);
+        let pesanBalasan = `*HALL OF FAME (TEBAK KATA)*\n_Diurutkan dari pemain tercepat_\n\n`;
+
         const batas = Math.min(10, skorDiurutkan.length);
         for (let i = 0; i < batas; i++) {
             const data = skorDiurutkan[i];
             pesanBalasan += `*${i + 1}. ${data.nama}*\n`;
-            pesanBalasan += `⏱️ Waktu: ${data.durasi} detik | 📝 Kata: ${data.kata}\n`;
-            pesanBalasan += `📅 Tanggal: ${data.tanggal}\n\n`;
+            pesanBalasan += `Waktu: ${data.durasi} detik | Kata: ${data.kata}\n`;
+            pesanBalasan += `Tanggal: ${data.tanggal}\n\n`;
         }
 
-        await message.reply(pesanBalasan);
+        await message.reply(pesanBalasan.trim());
         return;
     }
+});
 
-}); // Penutup mesin yang aman sekarang ada di sini!
+async function startBot(attempt = 1) {
+    const maxAttempts = 3;
+    try {
+        await client.initialize();
+    } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
+        console.error(`Gagal inisialisasi bot (percobaan ${attempt}/${maxAttempts}):`, msg);
 
-client.initialize();
+        if (attempt < maxAttempts && msg.includes('Execution context was destroyed')) {
+            console.log('Halaman WhatsApp Web reload saat inisialisasi. Mencoba ulang dalam 3 detik...');
+            try {
+                await client.destroy();
+            } catch (_) {}
+            const cacheDir = path.join(__dirname, '.wwebjs_cache');
+            if (fs.existsSync(cacheDir)) {
+                fs.rmSync(cacheDir, { recursive: true, force: true });
+            }
+            setTimeout(() => startBot(attempt + 1), 3000);
+        } else {
+            process.exit(1);
+        }
+    }
+}
+
+async function clearAuthAndRestart() {
+    console.warn('Sesi WhatsApp logout atau kadaluarsa. Membersihkan sesi lama...');
+    try {
+        await client.destroy();
+    } catch (_) {}
+    const authDir = path.join(__dirname, '.wwebjs_auth');
+    if (fs.existsSync(authDir)) {
+        try {
+            fs.rmSync(authDir, { recursive: true, force: true });
+        } catch (err) {
+            console.error('Gagal menghapus folder .wwebjs_auth secara otomatis:', err.message);
+            console.error('Silakan hapus folder .wwebjs_auth secara manual lalu jalankan ulang bot.');
+            process.exit(1);
+        }
+    }
+    console.log('Sesi lama dibersihkan. Memulai ulang bot untuk scan QR baru...');
+    setTimeout(() => startBot(1), 2000);
+}
+
+process.on('unhandledRejection', (err) => {
+    const msg = err && err.message ? err.message : String(err);
+    if (msg.includes('EBUSY') && msg.includes('.wwebjs_auth')) {
+        clearAuthAndRestart();
+        return;
+    }
+    console.error('Unhandled Rejection:', err);
+});
+
+startBot();
