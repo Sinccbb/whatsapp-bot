@@ -53,6 +53,35 @@ Pilih salah satu cara di bawah ini.
    ./Linux/run.sh
    ```
 
+#### Cara Termux (Android)
+
+1. Install paket yang diperlukan di Termux:
+   ```bash
+   pkg update && pkg upgrade -y
+   pkg install -y nodejs git ffmpeg
+   ```
+2. Clone repository dan masuk ke foldernya:
+   ```bash
+   git clone https://github.com/Sinccbb/whatsapp-bot.git
+   cd whatsapp-bot
+   ```
+3. Install dependency:
+   ```bash
+   npm install
+   ```
+4. Salin file `.env.example` menjadi `.env` (isi `GEMINI_API_KEY` jika ingin memakai `!tanya`):
+   ```bash
+   cp .env.example .env
+   ```
+5. Jalankan bot dengan mode Pairing Code:
+   ```bash
+   npm run pairing
+   ```
+   Atau langsung sertakan nomor HP:
+   ```bash
+   node index.js --pairing=6281234567890
+   ```
+
 #### Cara Manual (Semua OS)
 
 1. Install dependency:
@@ -70,7 +99,12 @@ Pilih salah satu cara di bawah ini.
 
 ### 3. Login WhatsApp
 
-Setelah bot berjalan, QR code akan muncul di terminal. Buka WhatsApp di HP, masuk ke **Perangkat Tertaut** (Linked Devices), lalu scan QR code tersebut. Sesi login akan tersimpan otomatis di folder `baileys_auth`.
+Saat pertama kali dijalankan, bot mendukung dua metode login:
+
+1. **Scan QR Code**: QR code akan muncul di terminal. Buka WhatsApp di HP, masuk ke **Perangkat Tertaut** (Linked Devices), lalu scan QR code tersebut.
+2. **Pairing Code (Cocok untuk Termux)**: Pilih opsi `2` saat bot dijalankan (atau gunakan `npm run pairing` / `PAIRING_PHONE=628xxx` di `.env`). Bot akan menampilkan kode 8 digit. Buka WhatsApp di HP, masuk ke **Perangkat Tertaut** > **Tautkan Perangkat** > **Tautkan dengan nomor telepon**, lalu masukkan kode tersebut.
+
+Sesi login akan tersimpan otomatis di folder `baileys_auth`.
 
 ## Persiapan Folder Media Lokal
 

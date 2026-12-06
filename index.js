@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const readline = require('readline');
 const { execFile } = require('child_process');
 const pino = require('pino');
 const qrcode = require('qrcode-terminal');
@@ -337,6 +338,68 @@ function getTargetMediaMessage(content, msgKey) {
     return null;
 }
 
+// --- HELPER INPUT TERMINAL & LOGIN PAIRING CODE ---
+function askQuestion(promptText) {
+    const rl = readline.createInterface({
+        input: process.stdin,
+        output: process.stdout
+    });
+    return new Promise((resolve) => {
+        rl.question(promptText, (answer) => {
+            rl.close();
+            resolve(answer.trim());
+        });
+    });
+}
+
+function normalizePhoneNumber(input) {
+    let digits = (input || '').replace(/\D/g, '');
+    if (digits.startsWith('0')) {
+        digits = '62' + digits.slice(1);
+    }
+    return digits;
+}
+
+async function resolveLoginMethod() {
+    const args = process.argv.slice(2);
+    const pairingFlag = args.find((a) => a === '--pairing' || a.startsWith('--pairing='));
+    const envPhone = normalizePhoneNumber(process.env.PAIRING_PHONE || '');
+
+    if (pairingFlag) {
+        const inlinePhone = pairingFlag.includes('=') ? pairingFlag.split('=')[1] : '';
+        let phone = normalizePhoneNumber(inlinePhone || envPhone);
+        if (!phone && process.stdin.isTTY) {
+            const input = await askQuestion('Masukkan nomor WhatsApp (contoh 6281234567890): ');
+            phone = normalizePhoneNumber(input);
+        }
+        if (phone) return { mode: 'pairing', phone };
+    }
+
+    if (envPhone) {
+        return { mode: 'pairing', phone: envPhone };
+    }
+
+    if (!process.stdin.isTTY) {
+        return { mode: 'qr', phone: '' };
+    }
+
+    console.log('\nPilih metode login WhatsApp:');
+    console.log('1. Scan QR Code');
+    console.log('2. Pairing Code (Nomor HP - cocok untuk Termux)');
+    const choice = await askQuestion('Pilihan (1/2) [1]: ');
+
+    if (choice === '2') {
+        const input = await askQuestion('Masukkan nomor WhatsApp (contoh 6281234567890): ');
+        const phone = normalizePhoneNumber(input);
+        if (phone.length >= 8) {
+            return { mode: 'pairing', phone };
+        }
+        console.warn('Nomor tidak valid, beralih ke mode QR Code.');
+    }
+
+    return { mode: 'qr', phone: '' };
+}
+
 // --- FUNGSI UTAMA BOT BAILEYS ---
 async function startBot() {
     const baileys = await import('@whiskeysockets/baileys');
@@ -356,6 +419,12 @@ async function startBot() {
     const authDir = path.join(__dirname, 'baileys_auth');
     const { state, saveCreds } = await useMultiFileAuthState(authDir);
 
+    let loginConfig = { mode: 'qr', phone: '' };
+    if (!state.creds.registered) {
+        loginConfig = await resolveLoginMethod();
+    }
+    let pairingCodeRequested = false;
+
     let version;
     try {
         const versionInfo = await fetchLatestBaileysVersion();
@@ -373,12 +442,29 @@ async function startBot() {
 
     sock.ev.on('creds.update', saveCreds);
 
-    sock.ev.on('connection.update', (update) => {
+    sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
-            console.log('Scan QR code di bawah ini menggunakan WhatsApp di HP kamu:');
-            qrcode.generate(qr, { small: true });
+            if (loginConfig.mode === 'pairing' && !state.creds.registered) {
+                if (!pairingCodeRequested) {
+                    pairingCodeRequested = true;
+                    try {
+                        const code = await sock.requestPairingCode(loginConfig.phone);
+                        const formatted = (code || '').match(/.{1,4}/g)?.join('-') || code;
+                        console.log('\n========================================');
+                        console.log(`Kode Pairing WhatsApp: ${formatted}`);
+                        console.log('Buka WhatsApp di HP -> Perangkat Tertaut -> Tautkan Perangkat -> Tautkan dengan nomor telepon.');
+                        console.log('========================================\n');
+                    } catch (err) {
+                        console.error('Gagal meminta Pairing Code:', err.message || err);
+                        pairingCodeRequested = false;
+                    }
+                }
+            } else {
+                console.log('Scan QR code di bawah ini menggunakan WhatsApp di HP kamu:');
+                qrcode.generate(qr, { small: true });
+            }
         }
 
         if (connection === 'open') {
