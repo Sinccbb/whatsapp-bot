@@ -79,7 +79,7 @@ Pilih salah satu cara di bawah ini.
    ```
    Atau langsung sertakan nomor HP:
    ```bash
-   node index.js --pairing=6281234567890
+   node index.js --pairing=628....
    ```
 
 #### Cara Manual (Semua OS)
