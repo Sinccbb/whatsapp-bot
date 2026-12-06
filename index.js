@@ -1,6 +1,9 @@
 require('dotenv').config();
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { execFile } = require('child_process');
+const crypto = require('crypto');
 const googleIt = require('google-it');
 const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
@@ -9,7 +12,7 @@ const { getAudioUrl } = require('google-tts-api');
 
 // --- PENGATURAN API KEY GEMINI ---
 const geminiApiKey = (process.env.GEMINI_API_KEY || '').trim();
-const geminiModelName = (process.env.GEMINI_MODEL || 'gemini-flash-latest').trim();
+const geminiModelName = (process.env.GEMINI_MODEL || 'gemini-4-hydrogen').trim();
 let aiModel = null;
 
 if (geminiApiKey) {
@@ -37,6 +40,79 @@ function loadJsonFile(filePath, fallback) {
 
 function saveJsonFile(filePath, data) {
     fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
+}
+
+function runFfmpeg(args) {
+    return new Promise((resolve, reject) => {
+        execFile('ffmpeg', args, (err, stdout, stderr) => {
+            if (err) {
+                err.stderr = stderr;
+                return reject(err);
+            }
+            resolve({ stdout, stderr });
+        });
+    });
+}
+
+async function convertGifToAnimatedWebp(media) {
+    const id = crypto.randomBytes(6).toString('hex');
+    const tmpDir = os.tmpdir();
+    const inputPath = path.join(tmpDir, `stiker_in_${id}.gif`);
+    const outputPath = path.join(tmpDir, `stiker_out_${id}.webp`);
+
+    try {
+        fs.writeFileSync(inputPath, Buffer.from(media.data, 'base64'));
+        await runFfmpeg([
+            '-y',
+            '-i', inputPath,
+            '-vcodec', 'libwebp',
+            '-vf', "scale='iw*min(300/iw,300/ih)':'ih*min(300/iw,300/ih)',format=rgba,pad=300:300:'(300-iw)/2':'(300-ih)/2':'#00000000',setsar=1,fps=12",
+            '-loop', '0',
+            '-t', '00:00:05.0',
+            '-preset', 'default',
+            '-an',
+            '-vsync', '0',
+            '-s', '512:512',
+            outputPath
+        ]);
+        const webpBase64 = fs.readFileSync(outputPath, 'base64');
+        return new MessageMedia('image/webp', webpBase64, 'sticker.webp');
+    } finally {
+        if (fs.existsSync(inputPath)) fs.unlinkSync(inputPath);
+        if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath);
+    }
+}
+
+async function extractAudioFromVideo(media) {
+    const id = crypto.randomBytes(6).toString('hex');
+    const tmpDir = os.tmpdir();
+    const ext = (media.mimetype.split('/')[1] || 'mp4').split(';')[0];
+    const inputPath = path.join(tmpDir, `vid_in_${id}.${ext}`);
+    const outputPath = path.join(tmpDir, `vid_audio_${id}.ogg`);
+
+    try {
+        fs.writeFileSync(inputPath, Buffer.from(media.data, 'base64'));
+        await runFfmpeg([
+            '-y',
+            '-i', inputPath,
+            '-vn',
+            '-t', '30',
+            '-c:a', 'libopus',
+            '-b:a', '64k',
+            outputPath
+        ]);
+        if (!fs.existsSync(outputPath) || fs.statSync(outputPath).size === 0) {
+            return null;
+        }
+        const audioBase64 = fs.readFileSync(outputPath, 'base64');
+        return new MessageMedia('audio/ogg; codecs=opus', audioBase64, 'sound.ogg');
+    } catch (err) {
+        // Video tanpa stream audio atau ffmpeg gagal ekstrak audio
+        return null;
+    } finally {
+        if (fs.existsSync(inputPath)) fs.unlinkSync(inputPath);
+        if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath);
+    }
 }
 
 function getFilteredFiles(dirPath, allowedExts) {
@@ -366,11 +442,73 @@ client.on('message_create', async (message) => {
         return;
     }
 
-    // --- 3. FITUR STIKER TEKS ---
+    // --- 3. FITUR STIKER (GAMBAR, GIF, VIDEO BERSUARA, & TEKS) ---
     if (command === '!stiker') {
+        let targetMsg = null;
+        if (message.hasMedia) {
+            targetMsg = message;
+        } else if (message.hasQuotedMsg) {
+            const quoted = await message.getQuotedMessage();
+            if (quoted && quoted.hasMedia) {
+                targetMsg = quoted;
+            }
+        }
+
+        if (targetMsg) {
+            try {
+                const media = await targetMsg.downloadMedia();
+                if (!media || !media.mimetype) {
+                    await message.reply('Gagal mengunduh media.');
+                    return;
+                }
+
+                const isGif = Boolean(targetMsg.isGif) || media.mimetype === 'image/gif';
+                const isVideo = media.mimetype.startsWith('video/') && !targetMsg.isGif;
+                const isImage = media.mimetype.startsWith('image/');
+
+                if (media.mimetype === 'image/gif') {
+                    const webpMedia = await convertGifToAnimatedWebp(media);
+                    await client.sendMessage(chatId, webpMedia, {
+                        sendMediaAsSticker: true,
+                        stickerName: 'Stiker GIF',
+                        stickerAuthor: 'Bot Wasap'
+                    });
+                } else if (isImage) {
+                    await client.sendMessage(chatId, media, {
+                        sendMediaAsSticker: true,
+                        stickerName: 'Stiker Gambar',
+                        stickerAuthor: 'Bot Wasap'
+                    });
+                } else if (isGif) {
+                    await client.sendMessage(chatId, media, {
+                        sendMediaAsSticker: true,
+                        stickerName: 'Stiker GIF',
+                        stickerAuthor: 'Bot Wasap'
+                    });
+                } else if (isVideo) {
+                    await client.sendMessage(chatId, media, {
+                        sendMediaAsSticker: true,
+                        stickerName: 'Stiker Video',
+                        stickerAuthor: 'Bot Wasap'
+                    });
+
+                    const audioMedia = await extractAudioFromVideo(media);
+                    if (audioMedia) {
+                        await client.sendMessage(chatId, audioMedia, { sendAudioAsVoice: true });
+                    }
+                } else {
+                    await message.reply('Format media tidak didukung. Kirim gambar, GIF, atau video.');
+                }
+            } catch (error) {
+                console.error('Gagal bikin stiker media:', error);
+                await message.reply('Waduh, gagal memproses media menjadi stiker.');
+            }
+            return;
+        }
+
         const teksStiker = arg.replace(/^["']|["']$/g, '').trim();
         if (!teksStiker) {
-            await message.reply('Teksnya mana? Contoh: *!stiker Halo dunia*');
+            await message.reply('Kirim atau reply gambar, GIF, atau video dengan *!stiker*, atau ketik *!stiker <teks>*.');
             return;
         }
 
@@ -511,7 +649,7 @@ client.on('message_create', async (message) => {
             `1. *!ping* - Cek status bot\n` +
             `2. *!tanya <pertanyaan>* - Tanya jawab dengan Gemini AI\n` +
             `3. *!search <kata kunci>* - Cari info di internet\n` +
-            `4. *!stiker <teks>* - Ubah teks menjadi stiker\n` +
+            `4. *!stiker* / *!stiker <teks>* - Ubah gambar/GIF/video (+ suara) atau teks jadi stiker\n` +
             `5. *!suara <teks>* - Ubah teks jadi voice note (maks 200 karakter, jeda 10 dtk)\n` +
             `6. *!simpan <judul> <isi>* - Simpan catatan\n` +
             `7. *!catatan <judul>* - Buka catatan tersimpan\n` +

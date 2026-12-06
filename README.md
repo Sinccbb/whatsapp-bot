@@ -6,7 +6,7 @@ Bot WhatsApp berbasis Node.js menggunakan `whatsapp-web.js` dengan integrasi Gem
 
 - Tanya jawab AI menggunakan Google Gemini (`!tanya`)
 - Pencarian web langsung dari chat (`!search`)
-- Pembuatan stiker dari teks (`!stiker`)
+- Pembuatan stiker dari teks, gambar, GIF, dan video bersuara (`!stiker`)
 - Text-to-speech menjadi voice note (`!suara`)
 - Penyimpanan catatan lokal (`!simpan`, `!catatan`, `!hapuscatatan`, `!listcatatan`)
 - Kirim gambar pemandangan acak (`!pemandangan`, `!healing`)
@@ -16,6 +16,7 @@ Bot WhatsApp berbasis Node.js menggunakan `whatsapp-web.js` dengan integrasi Gem
 ## Prasyarat
 
 - Node.js versi 18 atau lebih baru
+- FFmpeg (diperlukan untuk stiker GIF dan ekstraksi suara dari video)
 - Akun WhatsApp aktif untuk scan QR code
 - Gemini API Key dari Google AI Studio (opsional, hanya diperlukan untuk fitur `!tanya`)
 
@@ -87,6 +88,7 @@ Ketik perintah berikut di chat WhatsApp (bisa di chat pribadi maupun grup):
 | `!tanya <pertanyaan>` | Bertanya ke Gemini AI |
 | `!search <kata kunci>` | Mencari informasi di internet (jeda 15 detik) |
 | `!stiker <teks>` | Mengubah teks menjadi stiker WhatsApp |
+| `!stiker` (kirim atau reply media) | Mengubah gambar jadi stiker, GIF jadi stiker animasi, atau video jadi stiker animasi + voice note audionya |
 | `!suara <teks>` | Mengubah teks menjadi voice note (maks 200 karakter, jeda 10 detik) |
 | `!simpan <judul> <isi>` | Menyimpan catatan ke file lokal |
 | `!catatan <judul>` | Membuka catatan yang tersimpan |
