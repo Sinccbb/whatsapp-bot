@@ -1,6 +1,6 @@
 # WhatsApp Bot
 
-Bot WhatsApp berbasis Node.js menggunakan `whatsapp-web.js` dengan integrasi Gemini AI, pencarian web, text-to-speech, stiker teks, catatan lokal, media acak, serta mini-game interaktif.
+Bot WhatsApp berbasis Node.js menggunakan `@whiskeysockets/baileys` dengan integrasi Gemini AI, pencarian web, text-to-speech, stiker (teks, gambar, GIF, dan video bersuara), catatan lokal, media acak, serta mini-game interaktif.
 
 ## Fitur
 
@@ -16,7 +16,7 @@ Bot WhatsApp berbasis Node.js menggunakan `whatsapp-web.js` dengan integrasi Gem
 ## Prasyarat
 
 - Node.js versi 18 atau lebih baru
-- FFmpeg (diperlukan untuk stiker GIF dan ekstraksi suara dari video)
+- FFmpeg (diperlukan untuk konversi stiker gambar, GIF, dan video bersuara)
 - Akun WhatsApp aktif untuk scan QR code
 - Gemini API Key dari Google AI Studio (opsional, hanya diperlukan untuk fitur `!tanya`)
 
@@ -70,7 +70,7 @@ Pilih salah satu cara di bawah ini.
 
 ### 3. Login WhatsApp
 
-Setelah bot berjalan, QR code akan muncul di terminal. Buka WhatsApp di HP, masuk ke **Perangkat Tertaut** (Linked Devices), lalu scan QR code tersebut. Sesi login akan tersimpan otomatis di folder `.wwebjs_auth`.
+Setelah bot berjalan, QR code akan muncul di terminal. Buka WhatsApp di HP, masuk ke **Perangkat Tertaut** (Linked Devices), lalu scan QR code tersebut. Sesi login akan tersimpan otomatis di folder `baileys_auth`.
 
 ## Persiapan Folder Media Lokal
 
@@ -88,7 +88,7 @@ Ketik perintah berikut di chat WhatsApp (bisa di chat pribadi maupun grup):
 | `!tanya <pertanyaan>` | Bertanya ke Gemini AI |
 | `!search <kata kunci>` | Mencari informasi di internet (jeda 15 detik) |
 | `!stiker <teks>` | Mengubah teks menjadi stiker WhatsApp |
-| `!stiker` (kirim atau reply media) | Mengubah gambar jadi stiker, GIF jadi stiker animasi, atau video jadi stiker animasi + voice note audionya |
+| `!stiker` (kirim atau reply media) | Mengubah gambar jadi stiker, GIF jadi stiker animasi, atau video jadi stiker bersuara |
 | `!suara <teks>` | Mengubah teks menjadi voice note (maks 200 karakter, jeda 10 detik) |
 | `!simpan <judul> <isi>` | Menyimpan catatan ke file lokal |
 | `!catatan <judul>` | Membuka catatan yang tersimpan |
@@ -108,4 +108,4 @@ Ketik perintah berikut di chat WhatsApp (bisa di chat pribadi maupun grup):
 ## Troubleshooting
 
 - **Fitur `!tanya` gagal atau error model**: Pastikan `GEMINI_API_KEY` di file `.env` sudah benar. Jika perlu mengganti model, tambahkan baris `GEMINI_MODEL=gemini-2.5-flash` di file `.env`.
-- **Browser gagal jalan di Linux server**: Pastikan library Chromium/Puppeteer terpasang di sistem (misalnya `sudo apt install -y chromium-browser` atau dependency Puppeteer untuk Debian/Ubuntu).
+- **Stiker media gagal diproses**: Pastikan `ffmpeg` sudah terpasang dan bisa dipanggil dari terminal (`ffmpeg -version`).

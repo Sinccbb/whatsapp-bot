@@ -32,7 +32,7 @@ if exist "package.json" (
     call npm install
 ) else (
     call npm init -y
-    call npm install whatsapp-web.js qrcode-terminal @google/generative-ai dotenv google-it google-tts-api
+    call npm install @whiskeysockets/baileys pino qrcode-terminal @google/generative-ai dotenv google-it google-tts-api
 )
 
 :: 3. Buat folder aset

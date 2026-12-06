@@ -46,7 +46,7 @@ if [ -f "package.json" ]; then
     npm install
 else
     npm init -y
-    npm install whatsapp-web.js qrcode-terminal @google/generative-ai dotenv google-it google-tts-api
+    npm install @whiskeysockets/baileys pino qrcode-terminal @google/generative-ai dotenv google-it google-tts-api
 fi
 
 # 3. Buat folder aset yang dibutuhkan
