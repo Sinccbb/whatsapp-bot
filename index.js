@@ -401,13 +401,16 @@ async function resolveLoginMethod() {
 }
 
 // --- FUNGSI UTAMA BOT BAILEYS ---
-async function startBot() {
+async function startBot(previousLoginConfig = null) {
     const baileys = await import('@whiskeysockets/baileys');
     const {
         default: makeWASocket,
         useMultiFileAuthState,
+        makeCacheableSignalKeyStore,
         DisconnectReason,
+        Browsers,
         fetchLatestBaileysVersion,
+        fetchLatestWaWebVersion,
         downloadMediaMessage,
         prepareWAMessageMedia,
         generateWAMessageFromContent,
@@ -416,28 +419,38 @@ async function startBot() {
 
     patchStickerAudioProto(proto);
 
+    const logger = pino({ level: 'silent' });
     const authDir = path.join(__dirname, 'baileys_auth');
     const { state, saveCreds } = await useMultiFileAuthState(authDir);
 
-    let loginConfig = { mode: 'qr', phone: '' };
-    if (!state.creds.registered) {
+    let loginConfig = previousLoginConfig || { mode: 'qr', phone: '' };
+    if (!state.creds.registered && !previousLoginConfig) {
         loginConfig = await resolveLoginMethod();
     }
     let pairingCodeRequested = false;
 
     let version;
     try {
-        const versionInfo = await fetchLatestBaileysVersion();
-        version = versionInfo.version;
+        const waWebInfo = await fetchLatestWaWebVersion({});
+        version = waWebInfo.version;
     } catch (_) {
-        version = undefined;
+        try {
+            const baileysInfo = await fetchLatestBaileysVersion();
+            version = baileysInfo.version;
+        } catch (_) {
+            version = undefined;
+        }
     }
 
     const sock = makeWASocket({
         ...(version ? { version } : {}),
-        auth: state,
-        logger: pino({ level: 'silent' }),
-        browser: ['WhatsApp Bot', 'Chrome', '120.0.0']
+        auth: {
+            creds: state.creds,
+            keys: makeCacheableSignalKeyStore(state.keys, logger)
+        },
+        logger,
+        browser: Browsers.ubuntu('Chrome'),
+        syncFullHistory: false
     });
 
     sock.ev.on('creds.update', saveCreds);
@@ -472,19 +485,26 @@ async function startBot() {
         }
 
         if (connection === 'close') {
-            const statusCode = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output
-                ? lastDisconnect.error.output.statusCode
-                : null;
+            const err = lastDisconnect && lastDisconnect.error;
+            const statusCode = err && err.output ? err.output.statusCode : null;
+            const errMsg = err && err.message ? err.message : 'unknown';
+
+            try {
+                await saveCreds();
+            } catch (_) {}
 
             if (statusCode === DisconnectReason.loggedOut) {
-                console.warn('Sesi WhatsApp logout atau kadaluarsa. Membersihkan sesi lama...');
+                console.warn(`Sesi WhatsApp logout/ditolak (${statusCode}: ${errMsg}). Membersihkan sesi lama...`);
                 if (fs.existsSync(authDir)) {
                     fs.rmSync(authDir, { recursive: true, force: true });
                 }
-                setTimeout(() => startBot(), 2000);
+                setTimeout(() => startBot(null), 2000);
+            } else if (statusCode === DisconnectReason.restartRequired) {
+                console.log('Restart koneksi diperlukan setelah login, menghubungkan ulang...');
+                setTimeout(() => startBot(loginConfig), 500);
             } else {
-                console.warn('Koneksi terputus, menghubungkan ulang dalam 3 detik...');
-                setTimeout(() => startBot(), 3000);
+                console.warn(`Koneksi terputus (${statusCode || 'no-code'}: ${errMsg}), menghubungkan ulang dalam 3 detik...`);
+                setTimeout(() => startBot(loginConfig), 3000);
             }
         }
     });
